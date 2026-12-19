@@ -83,10 +83,10 @@ def matrix_dft(plane, nlamD, npix,
     and that of Python indexing.
 
     To achieve exact correspondence to the FFT set nlamD and npix to the size
-    of the input array in pixels and use 'FFTSTYLE' centering. (n.b. When
-    using `numpy.fft.fft2` you must `numpy.fft.fftshift` the input pupil both
-    before and after applying fft2 or else it will introduce a checkerboard
-    pattern in the signs of alternating pixels!)
+    of the input array in pixels and use 'FFTSTYLE' centering. For comparison
+    with NumPy, apply ``ifftshift`` to the input and ``fftshift`` to the output.
+    Use ``ifft2`` for forward propagation and ``fft2`` for inverse propagation,
+    both with ``norm="ortho"``.
 
     Parameters
     ----------
@@ -175,11 +175,11 @@ def matrix_dft(plane, nlamD, npix,
 
 
     if centering == FFTSTYLE:
-        Xs = (xp.arange(npupX, dtype=float) - (npupX / 2)) * dX
-        Ys = (xp.arange(npupY, dtype=float) - (npupY / 2)) * dY
+        Xs = (xp.arange(npupX, dtype=float) - npupX // 2) * dX
+        Ys = (xp.arange(npupY, dtype=float) - npupY // 2) * dY
 
-        Us = (xp.arange(npixX, dtype=float) - npixX / 2) * dU
-        Vs = (xp.arange(npixY, dtype=float) - npixY / 2) * dV
+        Us = (xp.arange(npixX, dtype=float) - npixX // 2) * dU
+        Vs = (xp.arange(npixY, dtype=float) - npixY // 2) * dV
     elif centering == ADJUSTABLE:
         if offset is None:
             offsetY, offsetX = 0.0, 0.0
@@ -236,10 +236,10 @@ def matrix_dft_numexpr(plane, nlamD, npix,
     and that of Python indexing.
 
     To achieve exact correspondence to the FFT set nlamD and npix to the size
-    of the input array in pixels and use 'FFTSTYLE' centering. (n.b. When
-    using `numpy.fft.fft2` you must `numpy.fft.fftshift` the input pupil both
-    before and after applying fft2 or else it will introduce a checkerboard
-    pattern in the signs of alternating pixels!)
+    of the input array in pixels and use 'FFTSTYLE' centering. For comparison
+    with NumPy, apply ``ifftshift`` to the input and ``fftshift`` to the output.
+    Use ``ifft2`` for forward propagation and ``fft2`` for inverse propagation,
+    both with ``norm="ortho"``.
 
     Parameters
     ----------
@@ -332,11 +332,12 @@ def matrix_dft_numexpr(plane, nlamD, npix,
     ar_npixY = np.arange(npixY, dtype=float)   # noqa: F841
 
     if centering == FFTSTYLE:
-        Xs = ne.evaluate("(ar_npupX - (npupX / 2)) * dX")
-        Ys = ne.evaluate("(ar_npupY - (npupY / 2)) * dY")
+        # NumExpr 2.11 does not support // in expressions.
+        Xs = ne.evaluate("(ar_npupX - floor(npupX / 2)) * dX")
+        Ys = ne.evaluate("(ar_npupY - floor(npupY / 2)) * dY")
 
-        Us = ne.evaluate("(ar_npixX - npixX / 2) * dU")
-        Vs = ne.evaluate("(ar_npixY - npixY / 2) * dV")
+        Us = ne.evaluate("(ar_npixX - floor(npixX / 2)) * dU")
+        Vs = ne.evaluate("(ar_npixY - floor(npixY / 2)) * dV")
 
     elif centering == ADJUSTABLE:
         if offset is None:
