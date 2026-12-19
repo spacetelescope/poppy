@@ -9,10 +9,11 @@ import os
 import astropy.io.fits as fits
 import matplotlib
 import matplotlib.pyplot as plt
+import pytest
 
 from poppy.accel_math import xp as np  # May or may not be on GPU
 
-from .. import matrixDFT, optics, poppy_core
+from .. import accel_math, matrixDFT, optics, poppy_core
 from .test_errorhandling import _exception_message_starts_with
 
 _log = logging.getLogger('poppy_tests')
@@ -572,6 +573,26 @@ def test_parity_MFT_forward_inverse(display = False):
         plt.title("Abs(Pupil0-Pupil2)")
         plt.colorbar()
         print(maxabsdiff)
+
+
+@pytest.mark.parametrize("shape", [(7, 7), (7, 8), (8, 7), (8, 8)])
+@pytest.mark.parametrize("inverse", [False, True])
+@pytest.mark.parametrize("use_numexpr", [False, True])
+def test_fftstyle_centering(shape, inverse, use_numexpr, monkeypatch):
+    """Check both axes of the complex field against a centered FFT (issue #698)."""
+    if use_numexpr and (not accel_math._NUMEXPR_AVAILABLE or accel_math._USE_CUPY):
+        pytest.skip("NumExpr requires a CPU array and NumExpr support")
+    monkeypatch.setattr(accel_math, "_USE_NUMEXPR", use_numexpr)
+
+    field = np.ones(shape, dtype=complex)
+    field[1, 2] = 1j  # Break symmetry to expose phase errors in the input centering.
+    result = matrixDFT.matrix_dft(field, shape, shape, inverse=inverse, centering="FFTSTYLE")
+
+    # Forward propagation in POPPY uses a positive exponent.
+    transform = np.fft.fft2 if inverse else np.fft.ifft2
+    expected = np.fft.fftshift(transform(np.fft.ifftshift(field), norm="ortho"))
+    np.testing.assert_allclose(result, expected, rtol=0, atol=1e-12)
+
 
 def test_MFT_FFT_equivalence(display=False, displaycrop=None):
     """ Test that the MFT transform is numerically equivalent to the
