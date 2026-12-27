@@ -149,6 +149,46 @@ def test_radial_profile(plot=False):
     # compare, but ignore the 0th bin and last bin that have no pixels within that bin etc
     assert np.all(prof_max[1:-1] >= prof[1:-1]), "Radial profile using max function should be >= profile using mean"
 
+
+def test_radial_profile_sector_statistics():
+    """All statistics should use the same pixels as the mean and encircled energy."""
+    image = np.full((7, 7), 100.0)
+    image[4, 2:5] = [2, 4, 6]
+    psf = fits.HDUList([fits.PrimaryHDU(image)])
+    psf[0].header["PIXELSCL"] = 0.1
+    selection = dict(pa_range=[-45, 45], maxradius=0.2)
+
+    radius, mean, energy = poppy.radial_profile(psf, ee=True, **selection)
+    np.testing.assert_allclose(radius, [0.05, 0.15])
+    np.testing.assert_allclose(mean, [100, 4])
+    np.testing.assert_allclose(energy, [100, 112])
+
+    for option, expected in [
+        (dict(stddev=True), [0, np.std([2, 4, 6])]),
+        (dict(mad=True), [0, 2]),
+        (dict(custom_function=np.max), [100, 6]),
+        (dict(custom_function=lambda pixels: pixels[0]), [100, 2]),
+    ]:
+        r, profile = poppy.radial_profile(psf, **selection, **option)
+        np.testing.assert_array_equal(r, radius)
+        np.testing.assert_allclose(profile, expected)
+
+
+def test_radial_profile_fine_bins():
+    """Unoccupied bins should not shift the radii of the measured annuli."""
+    psf = fits.HDUList([fits.PrimaryHDU(np.ones((7, 7)))])
+    psf[0].header["PIXELSCL"] = 1.0
+    radius, _, energy = poppy.radial_profile(psf, ee=True, binsize=0.25)
+    np.testing.assert_allclose(radius[:3], [0.125, 1.125, 1.375])
+    np.testing.assert_allclose(energy[:3], [1, 5, 9])
+
+    # Energy is measured at each annulus's outer edge, half a bin past its center.
+    ee = utils.measure_ee(psf, binsize=0.25)
+    radius_at_ee = utils.measure_radius_at_ee(psf, binsize=0.25)
+    np.testing.assert_allclose(ee([0.25, 1.25, 1.5]), [1, 5, 9])
+    np.testing.assert_allclose(radius_at_ee([1, 5, 9]), [0.25, 1.25, 1.5])
+
+
 def test_radial_profile_of_offset_source():
     """Test that we can compute the radial profile for a source slightly outside the FOV,
     compare that to a calculation for a centered source, and check we get consistent results

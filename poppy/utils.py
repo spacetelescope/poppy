@@ -643,85 +643,38 @@ def radial_profile(hdulist_or_filename=None, ext=0, ee=False, center=None, stdde
         sr = r[mask].flat[ind]
         sim = image[mask].flat[ind]
 
-    ri = sr.astype(int)  # sorted r as int
-    deltar = ri[1:] - ri[:-1]  # assume all radii represented (more work if not)
-    rind = np.where(deltar)[0]
-    nr = rind[1:] - rind[:-1]  # number in radius bin
-    csim = np.nan_to_num(sim).cumsum(dtype=float)  # cumulative sum to figure out sums for each bin
-    # np.nancumsum is implemented in >1.12
-    tbin = csim[rind[1:]] - csim[rind[:-1]]  # sum for image values in radius bins
-    radialprofile = tbin / nr
-
-    # prepend the initial element that the above code misses.
-    radialprofile2 = np.empty(len(radialprofile) + 1)
-    if rind[0] != 0:
-        radialprofile2[0] = csim[rind[0]] / (
-                rind[0] + 1)  # if there are multiple elements in the center bin, average them
-    else:
-        radialprofile2[0] = csim[0]  # otherwise if there's just one then just take it.
-    radialprofile2[1:] = radialprofile
-
-    # Compute radius values corresponding to the measured points in the radial profile.
-    # including handling the case where the innermost pixel may be more
-    # than one pixel from the center. This can happen if pa_range is not None, since for
-    # small ranges < 45 deg or so the innermost pixel that's valid in the mask may be
-    # more than one pixel from the center. It can also happen if we are computing a
-    # radial profile centered on an offset source outside of the FOV.
-    rr = np.arange(ri.min(), ri.min() + len(
-        radialprofile2)) * binsize + binsize * 0.5  # these should be centered in the bins, so add a half.
+    # Use the same annuli for every statistic. Each change in the sorted
+    # bin index marks the end of a bin, even when some radii are unoccupied.
+    ri = sr.astype(int)
+    ends = np.flatnonzero(np.diff(ri)) + 1
+    rr = ri[ends - 1] * binsize + 0.5 * binsize
 
     if maxradius is not None:
         crop = rr < maxradius
         rr = rr[crop]
-        radialprofile2 = radialprofile2[crop]
+        ends = ends[crop]
 
-    if stddev:
-        # Compute standard deviation in each radial bin
-        stddevs = np.zeros_like(radialprofile2)
-        r_pix = r * binsize
-        for i, radius in enumerate(rr):
-            if i == 0:
-                wg = np.where(r < radius + binsize / 2)
+    if stddev or mad or custom_function is not None:
+        results = np.empty_like(rr)
+        start = 0
+        for i, end in enumerate(ends):
+            pixels = sim[start:end]
+            if stddev:
+                results[i] = np.nanstd(pixels)
+            elif mad:
+                results[i] = np.nanmedian(np.abs(pixels - np.nanmedian(pixels)))
             else:
-                wg = np.where((r_pix >= (radius - binsize / 2)) & (r_pix < (radius + binsize / 2)))
-                # wg = np.where( (r >= rr[i-1]) &  (r <rr[i] )))
-            stddevs[i] = np.nanstd(image[wg])
-        return rr, stddevs
-
-    elif mad:
-        # Compute median absolute deviation in each radial bin
-        mads = np.zeros_like(radialprofile2)
-        r_pix = r * binsize
-        for i, radius in enumerate(rr):
-            if i == 0:
-                wg = np.where(r < radius + binsize / 2)
-            else:
-                wg = np.where((r_pix >= (radius - binsize / 2)) & (r_pix < (radius + binsize / 2)))
-            mads[i] = np.nanmedian(np.absolute(image[wg]-np.nanmedian(image[wg])))
-        return rr, mads
-    elif custom_function is not None:
-        # Compute some custom function in each radial bin
-        results = np.zeros_like(radialprofile2)
-        r_pix = r * binsize
-        for i, radius in enumerate(rr):
-            if i == 0:
-                wg = np.where(r < radius + binsize / 2)
-            else:
-                wg = np.where((r_pix >= (radius - binsize / 2)) & (r_pix < (radius + binsize / 2)))
-            if len(wg[0])==0: # Zero elements in this bin
-                results[i] = np.nan
-            else:
-                results[i] = custom_function(image[wg])
+                # Callbacks previously received pixels in image order.
+                results[i] = custom_function(pixels[np.argsort(ind[start:end])])
+            start = end
         return rr, results
 
-
-    elif not ee:
-        # (Default behavior) Compute average in each radial bin
-        return rr, radialprofile2
-    else:
-        # also return the cumulative sum within each radial bin, i.e. the encircled energy
-        ee = csim[rind]
-        return rr, radialprofile2, ee
+    energy = np.nan_to_num(sim).cumsum(dtype=float)[ends - 1]
+    counts = np.diff(ends, prepend=0)
+    profile = np.diff(energy, prepend=0.0) / counts
+    if ee:
+        return rr, profile, energy
+    return rr, profile
 
 
 ###########################################################################
@@ -767,9 +720,10 @@ def measure_ee(hdulist_or_filename=None, ext=0, center=None, binsize=None, norma
     rr, radialprofile2, ee = radial_profile(hdulist_or_filename, ext, ee=True, center=center, binsize=binsize,
                                             normalize=normalize)
 
-    # append the zero at the center
-    rr_ee = rr + (rr[1] - rr[0]) / 2.0  # add half a binsize to this, because the ee is measured inside the
-    # outer edge of each annulus.
+    # EE is measured at the outer edge. Adjacent occupied bins may be several steps apart.
+    if binsize is None:
+        binsize = rr[1] - rr[0]
+    rr_ee = rr + binsize / 2.0
     rr0 = np.concatenate(([0], rr_ee))
     ee0 = np.concatenate(([0], ee))
 
@@ -811,9 +765,10 @@ def measure_radius_at_ee(hdulist_or_filename=None, ext=0, center=None, binsize=N
     rr, radialprofile2, ee = radial_profile(hdulist_or_filename, ext, ee=True, center=center, binsize=binsize,
                                             normalize=normalize)
 
-    # append the zero at the center
-    rr_ee = rr + (rr[1] - rr[0]) / 2.0  # add half a binsize to this, because the EE is measured inside the
-    # outer edge of each annulus.
+    # EE is measured at the outer edge. Adjacent occupied bins may be several steps apart.
+    if binsize is None:
+        binsize = rr[1] - rr[0]
+    rr_ee = rr + binsize / 2.0
     rr0 = np.concatenate(([0], rr_ee))
     ee0 = np.concatenate(([0], ee))
 
